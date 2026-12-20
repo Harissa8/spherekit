@@ -36,7 +36,8 @@ class VonMisesFisher(Distribution):
                                                        (correction for the accept step)
 
     * ``rsample`` gives only the first term. Exact for ``loc``; for ``concentration`` it is
-      biased at low d (about -30% at d=3, -5% at d=16, -1% at d=64, <0.1% at d >= 256).
+      biased at low d. At kappa = d: about -30% at d=3, -5% at d=16, -1% at d=64,
+      <0.1% at d >= 256; smaller for kappa well below or above d.
     * ``rsample_with_weight`` also returns a weight equal to 1 whose gradient is the
       correction term: use ``(f(x) * weight).mean()`` for unbiased gradients for both.
     """

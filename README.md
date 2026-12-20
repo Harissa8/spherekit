@@ -8,10 +8,11 @@ uncertainty in foundation-model embeddings.**
 `spherekit` gives you `HypersphericalUniform`, `VonMisesFisher` and `PowerSpherical` with a
 `torch.distributions` API (`log_prob`, `rsample`, `entropy`, `kl_divergence`). They stay
 correct at real embedding sizes (d = 384–2048) and extreme concentrations (κ up to 1e5), in
-float32 and float64, with gradients. Everything is pure PyTorch, so it also runs on GPU (the
-test suite runs on CPU).
+float32 and float64, with gradients. Everything is pure PyTorch and creates tensors on the
+input's device, so it should run on GPU. A CUDA test suite exists (`tests/test_cuda.py`) but
+has not yet run on a GPU: CI is CPU-only.
 
-> **Status:** early prototype. The distributions are done and tested (130 tests).
+> **Status:** early prototype. The distributions are done and tested (146 CPU tests, plus 13 GPU tests).
 > Benchmarks on real embeddings and brain MRI are next, see the [Roadmap](#roadmap).
 
 <p align="center"><img src="docs/figures/point_vs_distribution.png" width="820"></p>
@@ -112,9 +113,9 @@ but no autograd and no GPU. And even its exponentially scaled `ive` underflows:
 Each cell is one (d, κ). Grey ✕ means the method returned `inf` or `nan`. Colour is the relative
 error of log I_v against 50-digit mpmath, and lighter is better.
 
-* **Naive** `log(iv)`: fails in 42 of 64 cells, from overflow at large κ and underflow at large d.
-* **Scaled** `log(ive) + κ`: fails in 20 of 64 cells. That is exactly the embedding regime (d ≥ 256, small-to-moderate κ).
-* **spherekit**: fails in 0 cells. Error is at machine precision in float64 (≤ 1e-10) and ~1e-7 in float32, which is float32's own precision.
+* **Naive** `log(iv)`: fails in 51 of 88 cells, from overflow at large κ and underflow at large d.
+* **Scaled** `log(ive) + κ`: fails in 20 of 88 cells. That is exactly the embedding regime (d ≥ 256, small-to-moderate κ).
+* **spherekit**: fails in 0 cells. Error is at machine precision in float64 and ~1e-7 in float32, which is float32's own precision. Beyond this grid, a fine sweep over every d from 2 to 80 (plus d up to 2048) and 100 κ values from 1e-3 to 1e5 finds a worst float64 error of **3e-14**.
 
 ## 4. How spherekit computes the Bessel function
 
@@ -132,9 +133,14 @@ simply $\log C_d(\kappa) = -\tfrac{d}{2}\log(2\pi) - f_v(\kappa)$, with no `inf 
 
 | regime | method |
 |---|---|
-| large order, v ≥ 8 (d ≥ 18, the embedding regime) | **Debye uniform asymptotic expansion** (DLMF 10.41), 10 terms, valid for *all* κ |
-| small order, κ ≤ 60 | power series, summed in log space (`logsumexp`) |
-| small order, κ > 60 | large-argument (Hankel) expansion |
+| v ≥ 32 (d ≥ 66, the embedding regime), any κ | **Debye uniform asymptotic expansion** (DLMF 10.41), 10 terms |
+| v < 32, κ ≤ 60 | power series, summed in log space (`logsumexp`): all terms positive, no cancellation |
+| 8 ≤ v < 32, κ > 60 | Debye (here z = κ/v ≥ 2, where the expansion is most accurate) |
+| v < 8, κ > 60 | large-argument (Hankel) expansion |
+
+Truncated Debye is weakest at moderate order with z = κ/v ≈ 1 (it reached 9e-10 at d = 18).
+The power series covers exactly that zone. Raising the Debye threshold alone would not
+work, because the Hankel expansion needs κ ≫ v² to be accurate.
 
 The Debye expansion, with $z = \kappa / v$ and $t = 1/\sqrt{1+z^2}$:
 
@@ -194,8 +200,10 @@ We measured how much the correction matters, against the exact derivative of E[�
 
 <p align="center"><img src="docs/figures/kappa_gradient_bias.png" width="720"></p>
 
-Without the correction, the κ-gradient is **30% too small at d = 3** and still 5% too small at
-d = 16. It only becomes negligible at d ≥ 256. spherekit provides both:
+Without the correction, the κ-gradient is too small. The bias depends on both d and κ. It is
+largest around κ ≈ d (**−30% at d = 3**, −5% at d = 16) and smaller for looser or tighter
+distributions (−14% and −8% at d = 3 for κ = d/4 and 4d). It drops to about 1% or less from
+d = 64 on and is negligible at d = 256. spherekit provides both:
 
 * `rsample()` gives the reparameterization term only. It is cheap, exact for μ, and fine at embedding scale.
 * `rsample_with_weight()` also returns a **weight whose value is exactly 1** and whose gradient is
@@ -252,10 +260,10 @@ vectors and κ ≥ 0).
 
 ## 8. How it is tested
 
-130 tests (`pytest`, about 25 s on a laptop CPU) check correctness **against independent ground
+146 tests (`pytest`, about 25 s on a laptop CPU; 13 more GPU tests run when CUDA is available) check correctness **against independent ground
 truth**, not against the code's own formulas:
 
-* **Bessel vs. 50-digit mpmath** on a grid of d from 2 to 2048 and κ from 1e-3 to 1e5: relative error < 1e-9. The ratio matches the continued fraction, and `gradcheck` passes.
+* **Bessel vs. 50-digit mpmath** on 21 dimensions from 2 to 2048 (dense around both method switches) and 15 κ values from 1e-3 to 1e5: relative error < 1e-12. The ratio matches the continued fraction, and `gradcheck` passes.
 * **Densities integrate to 1.** This is checked by numerical integration on S² and by Monte Carlo importance sampling at d = 5, 16, 64.
 * **vMF `log_prob` matches `scipy.stats.vonmises_fisher`**, and Power Spherical matches the reference `power-spherical` package.
 * **Samples match theory.** Sample mean resultant length equals $A_d(\kappa)$, and Monte Carlo entropy and KL equal the closed forms.

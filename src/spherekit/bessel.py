@@ -10,10 +10,12 @@ Core quantity (finite at k = 0, unlike log I_v):
 
 Strategies, chosen per order v (a python float) and argument k (a tensor):
 
-* v >= DEBYE_MIN_ORDER: Debye uniform asymptotic expansion (accurate for all k when v is large;
-  this is the embedding regime). Correction polynomials u_j(t) are generated exactly.
-* v small, k <= SERIES_MAX_ARG: power series, summed in log space.
-* v small, k >  SERIES_MAX_ARG: large-argument (Hankel) expansion.
+* v >= DEBYE_ONLY_ORDER: Debye uniform asymptotic expansion for every k (the embedding
+  regime). Correction polynomials u_j(t) are generated exactly.
+* v <  DEBYE_ONLY_ORDER, k <= SERIES_MAX_ARG: power series, summed in log space. This also
+  covers moderate orders at small k, where truncated Debye is weakest (z = k/v ~ 1).
+* DEBYE_MIN_ORDER <= v < DEBYE_ONLY_ORDER, k > SERIES_MAX_ARG: Debye (here z >= 2).
+* v <  DEBYE_MIN_ORDER, k > SERIES_MAX_ARG: large-argument (Hankel) expansion.
 
 All computation is done in float64 and cast back to the input dtype.
 """
@@ -33,7 +35,8 @@ __all__ = [
     "log_iv_scipy",
 ]
 
-DEBYE_MIN_ORDER = 8.0
+DEBYE_MIN_ORDER = 8.0  # below: Hankel for large k (Debye is not accurate enough)
+DEBYE_ONLY_ORDER = 32.0  # from here on: Debye for every k (series not needed)
 DEBYE_TERMS = 10
 SERIES_MAX_ARG = 60.0
 SERIES_TERMS = 200
@@ -118,14 +121,15 @@ def _f_hankel(v: float, k: torch.Tensor) -> torch.Tensor:
 
 def _f(v: float, k: torch.Tensor) -> torch.Tensor:
     """f_v(k) = log I_v(k) - v log k, float64 in and out, no autograd."""
-    if v >= DEBYE_MIN_ORDER:
+    if v >= DEBYE_ONLY_ORDER:
         return _f_debye(v, k)
+    large_k = _f_debye if v >= DEBYE_MIN_ORDER else _f_hankel
     small = k <= SERIES_MAX_ARG
     out = torch.empty_like(k)
     if small.any():
         out[small] = _f_series(v, k[small])
     if (~small).any():
-        out[~small] = _f_hankel(v, k[~small])
+        out[~small] = large_k(v, k[~small])
     return out
 
 

@@ -281,7 +281,7 @@ def fig_vmf_vs_ps():
 
 
 # ---- Figure 6: numerical stability heatmap -------------------------------------------------
-DIMS = [3, 16, 64, 256, 512, 768, 1024, 2048]
+DIMS = [3, 16, 18, 24, 32, 64, 256, 512, 768, 1024, 2048]
 KAPPAS = [1e-3, 0.1, 1.0, 10.0, 100.0, 1e3, 1e4, 1e5]
 
 
@@ -319,7 +319,7 @@ def fig_stability():
     cmap = LinearSegmentedColormap.from_list("seq", RAMP)
     cmap.set_bad(FAIL)
     norm = LogNorm(1e-16, 1e-1)
-    fig, axes = plt.subplots(1, 4, figsize=(17, 4.6), sharey=True)
+    fig, axes = plt.subplots(1, 4, figsize=(17, 5.4), sharey=True)
     for ax, (name, err) in zip(axes, grids.items(), strict=True):
         ax.grid(False)
         shown = np.clip(np.where(np.isnan(err), np.nan, np.maximum(err, 1e-16)), 1e-16, 1e-1)
@@ -331,7 +331,7 @@ def fig_stability():
                 if np.isnan(err[i, j]):
                     ax.text(j, i, "✕", ha="center", va="center", color=TEXT, fontsize=10)
         n_fail = int(np.isnan(err).sum())
-        ax.set_title(f"{name}\n{n_fail}/64 cells fail (inf / nan)", fontsize=11)
+        ax.set_title(f"{name}\n{n_fail}/{err.size} cells fail (inf / nan)", fontsize=11)
         ax.set_xticks(range(len(KAPPAS)), [f"{k:g}" for k in KAPPAS], rotation=45)
         ax.set_xlabel("κ")
         for s in ax.spines.values():
@@ -350,51 +350,62 @@ def fig_stability():
 def fig_gradient_bias():
     torch.manual_seed(0)
     dims = [3, 4, 6, 8, 12, 16, 32, 64, 128, 256]
+    scales = [(0.25, "κ = d / 4  (loose)"), (1.0, "κ = d"), (4.0, "κ = 4d  (tight)")]
+    colors = ["#84b9f3", "#338ced", "#0e3d7e"]  # ordinal: loose -> tight
     n = 300_000
-    rows = {"rsample (reparameterization only)": [], "rsample_with_weight (with correction)": []}
+    res = {}  # (weighted, scale) -> list of (bias %, 2 s.e. %)
     for d in dims:
-        kappa = float(d)
-        k = torch.tensor(kappa, dtype=F64, requires_grad=True)
-        exact = torch.autograd.grad(bessel_ratio(d / 2 - 1, k), k)[0].item()
         mu = torch.zeros(d, dtype=F64)
         mu[0] = 1
-        for weighted, key in [(False, list(rows)[0]), (True, list(rows)[1])]:
-            kv = torch.full((n,), kappa, dtype=F64, requires_grad=True)
-            p = VonMisesFisher(mu, kv)
-            if weighted:
-                w, wt = p.sample_w_with_weight()
-                (w * wt).sum().backward()
-            else:
-                w, _, _ = p._sample_w(torch.Size())
-                w.sum().backward()
-            g = kv.grad
-            rows[key].append(
-                (
-                    100 * (g.mean().item() - exact) / exact,
-                    200 * g.std().item() / math.sqrt(n) / exact,
+        for scale, _ in scales:
+            kappa = scale * d
+            k = torch.tensor(kappa, dtype=F64, requires_grad=True)
+            exact = torch.autograd.grad(bessel_ratio(d / 2 - 1, k), k)[0].item()
+            for weighted in (False, True):
+                kv = torch.full((n,), kappa, dtype=F64, requires_grad=True)
+                p = VonMisesFisher(mu, kv)
+                if weighted:
+                    w, wt = p.sample_w_with_weight()
+                    (w * wt).sum().backward()
+                else:
+                    w, _, _ = p._sample_w(torch.Size())
+                    w.sum().backward()
+                g = kv.grad
+                res.setdefault((weighted, scale), []).append(
+                    (
+                        100 * (g.mean().item() - exact) / exact,
+                        200 * g.std().item() / math.sqrt(n) / exact,
+                    )
                 )
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.5), sharey=True)
+    titles = ["rsample: reparameterization term only", "rsample_with_weight: with correction"]
+    for ax, weighted, title in zip(axes, (False, True), titles, strict=True):
+        ax.axhline(0, color=TEXT2, lw=1)
+        for (scale, label), c in zip(scales, colors, strict=True):
+            m = np.array(res[(weighted, scale)])
+            ax.errorbar(
+                dims,
+                m[:, 0],
+                yerr=m[:, 1],
+                color=c,
+                marker="o",
+                ms=6,
+                capsize=3,
+                label=label,
+                markeredgecolor="white",
             )
-    fig, ax = plt.subplots(figsize=(8, 4.3))
-    ax.axhline(0, color=TEXT2, lw=1)
-    for (key, vals), c, mk in zip(rows.items(), [ORANGE, BLUE], ["o", "s"], strict=True):
-        m = np.array(vals)
-        ax.errorbar(
-            dims,
-            m[:, 0],
-            yerr=m[:, 1],
-            color=c,
-            marker=mk,
-            ms=7,
-            capsize=3,
-            label=key,
-            markeredgecolor="white",
-        )
-    ax.set_xscale("log", base=2)
-    ax.set_xticks(dims, dims)
-    ax.set_xlabel("dimension d   (κ = d)")
-    ax.set_ylabel("bias of d/dκ E[μᵀx]  (%)")
-    ax.set_title("Gradient w.r.t. κ through Wood's rejection sampler  (±2 s.e., n = 300k)")
-    ax.legend(fontsize=10, loc="lower right")
+        ax.set_xscale("log", base=2)
+        ax.set_xticks(dims, dims)
+        ax.set_xlabel("dimension d")
+        ax.set_title(title)
+    axes[0].set_ylabel("bias of d/dκ E[μᵀx]  (%)")
+    axes[0].legend(fontsize=10, loc="lower right")
+    fig.suptitle(
+        "κ-gradient through Wood's rejection sampler: the bias depends on d and κ  "
+        "(±2 s.e., n = 300k each)",
+        color=TEXT,
+        y=1.02,
+    )
     save(fig, "kappa_gradient_bias.png")
 
 

@@ -15,16 +15,18 @@ from spherekit.bessel import (
 mpmath.mp.dps = 50
 F64 = torch.float64
 
-DIMS = [2, 3, 15, 16, 17, 18, 20, 64, 256, 512, 768, 1024, 2048]  # 15-20 straddle the switch
-KAPPAS = [1e-3, 0.1, 1.0, 10.0, 60.0, 61.0, 100.0, 1e3, 1e4, 1e5]
+# 15-20 straddle the Hankel/Debye switch (v = 8), 18-40 is where truncated Debye was weakest
+# at small kappa (z = kappa / v ~ 1), 64-66 straddle the series/Debye switch (v = 32)
+DIMS = [2, 3, 15, 16, 17, 18, 19, 20, 22, 24, 28, 32, 40, 64, 65, 66, 256, 512, 768, 1024, 2048]
+KAPPAS = [1e-3, 0.1, 1.0, 4.0, 6.0, 8.0, 10.0, 14.0, 20.0, 60.0, 61.0, 100.0, 1e3, 1e4, 1e5]
 
 
 def _ref_log_iv(v, k):
-    return float(mpmath.log(mpmath.besseli(v, k)))
+    return float(mpmath.log(mpmath.besseli(v, k, maxterms=10**6)))
 
 
 def _ref_ratio(v, k):
-    return float(mpmath.besseli(v + 1, k) / mpmath.besseli(v, k))
+    return float(mpmath.besseli(v + 1, k, maxterms=10**6) / mpmath.besseli(v, k, maxterms=10**6))
 
 
 @pytest.mark.parametrize("d", DIMS)
@@ -33,7 +35,7 @@ def test_log_iv_matches_mpmath(d):
     ours = log_iv(v, torch.tensor(KAPPAS, dtype=F64))
     ref = torch.tensor([_ref_log_iv(v, k) for k in KAPPAS], dtype=F64)
     err = (ours - ref).abs() / ref.abs().clamp_min(1.0)
-    assert err.max() < 1e-9, f"worst at kappa={KAPPAS[err.argmax()]}: {err.max():.2e}"
+    assert err.max() < 1e-12, f"worst at kappa={KAPPAS[err.argmax()]}: {err.max():.2e}"
 
 
 @pytest.mark.parametrize("d", DIMS)
