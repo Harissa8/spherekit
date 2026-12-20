@@ -156,6 +156,15 @@ class VonMisesFisher(Distribution):
         Use ``(f(x) * weight).mean()`` as the loss for unbiased gradients w.r.t. both
         ``loc`` and ``concentration``.
         """
+        w, weight = self.sample_w_with_weight(sample_shape)
+        return self._to_sphere(w), weight.to(self.loc.dtype)
+
+    def sample_w_with_weight(self, sample_shape=torch.Size()):
+        """Only w = mu^T x (shape sample + batch, float64) plus the correction weight.
+
+        Cheap at any d (no d-dimensional vectors): use it when the loss depends on x only
+        through mu^T x, or for gradient diagnostics.
+        """
         w, eps, kappa = self._sample_w(torch.Size(sample_shape))
         d, dm1 = self.dim, self.dim - 1.0
         b = self._wood_b(kappa, dm1)
@@ -166,5 +175,4 @@ class VonMisesFisher(Distribution):
         # log r(w; kappa) = log s(eps) - log |dh/deps|,  dh/deps = -2b / (1 - (1 - b) eps)^2
         log_abs_dh = torch.log(2.0 * b) - 2.0 * torch.log1p(-(1.0 - b) * eps)
         log_ratio = log_q + log_abs_dh
-        weight = torch.exp(log_ratio - log_ratio.detach()).to(self.loc.dtype)
-        return self._to_sphere(w), weight
+        return w, torch.exp(log_ratio - log_ratio.detach())
